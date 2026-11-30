@@ -1,4 +1,5 @@
 import { API_URL, getToken } from './api';
+import { contactPreview } from './contactCards';
 import type { Message } from './inbox';
 import { clockKey, dayKey } from './time';
 import { locationPreview } from './location';
@@ -122,7 +123,7 @@ export async function downloadFile(messageId: string, name: string) {
 }
 
 // "[image]", "[video]"…: the text WhatsApp media arrives with when there's no caption (not shown under the file)
-export const isMediaPlaceholder = (body: string) => /^\[(image|video|audio|document|sticker)\]$/.test(body.trim());
+export const isMediaPlaceholder = (body: string) => /^\[(image|video|audio|document|sticker|contacts)\]$/.test(body.trim());
 
 // Chat list preview for a file (or location) message: "📷 caption" / "📷 Photo", "🎥 Video", "🎤 Voice message"…
 export function filePreview(m: { type: string; body: string; mediaName?: string | null }) {
@@ -143,6 +144,9 @@ export function filePreview(m: { type: string; body: string; mediaName?: string 
     case 'location':
     case 'live_location':
       return locationPreview(m);
+    // A shared contact card: "👤 John Doe" ("👤 Contact" for older ones)
+    case 'contacts':
+      return contactPreview(m.body);
     default:
       return null;
   }

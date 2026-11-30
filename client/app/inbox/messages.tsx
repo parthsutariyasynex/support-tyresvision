@@ -6,6 +6,7 @@ import { type Message, type QuotedMessage, QUICK_REACTIONS } from '@/lib/inbox';
 import { forwardKind } from '@/lib/forward';
 import { formatDateTime, formatTime } from '@/lib/time';
 import { ChatImage, ChatPlayer, DocumentCard, EmojiPicker } from './composerExtras';
+import { ContactCards } from './ContactCards';
 import { FormattedText } from './FormattedText';
 import { LocationCard } from './LocationCard';
 import { VoicePlayer } from './voice';
@@ -252,7 +253,13 @@ export function MessageBubble({
               <LocationCard m={m} viewer={viewer} />
             </div>
           )}
-          {m.type !== 'location' && m.type !== 'live_location' && (m.mediaMime ? m.body && !isMediaPlaceholder(m.body) : true) && (
+          {/* A shared contact card: the name and numbers, each with Copy number */}
+          {m.type === 'contacts' && (
+            <div className="mb-0.5 mt-0.5">
+              <ContactCards body={m.body} />
+            </div>
+          )}
+          {m.type !== 'location' && m.type !== 'live_location' && m.type !== 'contacts' && (m.mediaMime ? m.body && !isMediaPlaceholder(m.body) : true) && (
           // WhatsApp formatting shown (bold, italic, lists…); links open in a new tab, search matches stay marked
           <FormattedText text={m.body} highlightTerm={highlightTerm} spaced={m.automation === 'ai_robot'} className="pr-3 text-[13px] leading-relaxed" />
           )}
