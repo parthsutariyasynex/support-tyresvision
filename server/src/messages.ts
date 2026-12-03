@@ -51,6 +51,28 @@ export function describeProviderError(err: ProviderError | null | undefined): st
 // (see the per-message try/catch in the webhook route).
 const MEDIA_TYPES = ['image', 'video', 'audio', 'document', 'sticker'];
 
+// A shared contact card (WhatsApp "Contact"): one line per contact, its name then its phone numbers, e.g.
+// "John Doe · +971 50 123 4567 · +971 4 123 4567". The app shows it as a contact card; the AI Robot and searches read
+// it as text. A contact without a name is just its numbers; one with neither is left out. Empty when nothing usable.
+export const CONTACT_SEPARATOR = ' · ';
+export function contactCardsBody(list: unknown): string {
+  if (!Array.isArray(list)) return '';
+  const clean = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').replaceAll(CONTACT_SEPARATOR.trim(), ' ').trim().slice(0, max) : '');
+  return list
+    .slice(0, 20)
+    .map((c: any) => {
+      const n = c?.name ?? {};
+      const name = clean(n.formatted_name, 100) || clean([n.first_name, n.middle_name, n.last_name].filter((x) => typeof x === 'string').join(' '), 100) || clean(c?.org?.company, 100);
+      const phones = (Array.isArray(c?.phones) ? c.phones : [])
+        .map((p: any) => clean(p?.phone, 30) || (typeof p?.wa_id === 'string' && /^\d{6,15}$/.test(p.wa_id) ? `+${p.wa_id}` : ''))
+        .filter(Boolean)
+        .slice(0, 5);
+      return [name, ...phones].filter(Boolean).join(CONTACT_SEPARATOR);
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
 export function describe(msg: any): { type: string; body: string; media?: Incoming['media'] } {
   // Media: the caption is the text (or a placeholder like "[image]"); a voice note is audio marked "voice"
   if (MEDIA_TYPES.includes(msg?.type)) {
@@ -83,8 +105,11 @@ export function describe(msg: any): { type: string; body: string; media?: Incomi
     case 'unsupported':
       // Live location isn't available to businesses on WhatsApp's API: it arrives as an unsupported "location"
       return msg.unsupported?.type === 'location' ? { type: 'location', body: '[live location]' } : { type: 'unsupported', body: '[unsupported]' };
+    case 'contacts':
+      // A shared contact card: the names and numbers ("[contacts]" if WhatsApp sent none)
+      return { type: 'contacts', body: contactCardsBody(msg.contacts) || '[contacts]' };
     default:
-      // location, contacts, reaction...: a placeholder
+      // reaction...: a placeholder
       return { type: msg.type, body: `[${msg.type}]` };
   }
 }

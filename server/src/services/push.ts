@@ -304,7 +304,12 @@ export function pushPreview(message: { type: string; body: string; mediaName?: s
     case 'sticker': return '🙂 Sticker';
     case 'document': return `📄 ${message.mediaName || caption || 'Document'}`;
     case 'location': return '📍 Location';
-    case 'contacts': return '👤 Contact';
+    // A shared contact card: the first contact's name (or number), "+2" when there are more
+    case 'contacts': {
+      const lines = placeholder ? [] : message.body.split('\n').filter((l) => l.trim());
+      const first = lines[0]?.split(' · ')[0]?.trim();
+      return `👤 ${first || 'Contact'}${lines.length > 1 ? ` +${lines.length - 1}` : ''}`;
+    }
     default: return caption || 'New message'; // text, button and list replies; anything new Meta sends
   }
 }

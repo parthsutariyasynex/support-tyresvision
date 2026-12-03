@@ -32,6 +32,26 @@ describe('customer media in the webhook', () => {
   });
 });
 
+describe('shared contact cards', () => {
+  test('name and numbers, one line per contact', () => {
+    const msg = {
+      type: 'contacts',
+      contacts: [
+        { name: { formatted_name: 'John Doe', first_name: 'John' }, phones: [{ phone: '+971 50 123 4567', wa_id: '971501234567', type: 'CELL' }, { phone: '+971 4 123 4567', type: 'WORK' }] },
+        { name: { first_name: 'Sara', last_name: 'Ali' }, phones: [{ wa_id: '966500000001' }] },
+      ],
+    };
+    assert.deepEqual(describeMessage(msg), { type: 'contacts', body: 'John Doe · +971 50 123 4567 · +971 4 123 4567\nSara Ali · +966500000001' });
+  });
+  test('no name: just the number; company when there is no name; nothing usable: the placeholder', () => {
+    assert.equal(describeMessage({ type: 'contacts', contacts: [{ phones: [{ phone: '+44 7911 123456' }] }] }).body, '+44 7911 123456');
+    assert.equal(describeMessage({ type: 'contacts', contacts: [{ org: { company: 'TyresCart' }, phones: [] }] }).body, 'TyresCart');
+    assert.equal(describeMessage({ type: 'contacts', contacts: [{}] }).body, '[contacts]');
+    assert.equal(describeMessage({ type: 'contacts' }).body, '[contacts]');
+    assert.equal(describeMessage({ type: 'contacts', contacts: 'oops' }).body, '[contacts]');
+  });
+});
+
 describe('downloading media from WhatsApp', () => {
   const account = { phoneNumberId: 'pn', accessToken: 'TOKEN' };
   const fake = (info: object, file: Buffer | null, infoStatus = 200) => {

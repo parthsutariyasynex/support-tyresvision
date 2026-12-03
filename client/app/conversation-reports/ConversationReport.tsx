@@ -4,11 +4,38 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { parseYmd } from '@/lib/dateRange';
 import { type ReportPreset, daysBetween, longDay, reportPresetRange, shortDay, weekdayName } from '@/lib/reportRange';
 import { type ConversationReport as Report, dayEndIso, dayStartIso, fetchConversationReport } from '@/lib/reports';
+import { contactCountry } from '@/lib/profileOptions';
 import { revalidateOnReturn } from '@/lib/revalidate';
 import { addDays, dayKey } from '@/lib/time';
 import { ReportDateRangePicker } from '../ReportDateRangePicker';
+import { CountryFilter } from './CountryFilter';
 
-const PAGE_SIZE = 20;
+const PAGE_SIZE = 50;
+type TableView = 'country' | 'stage' | 'city' | 'label' | 'agent';
+// By city: the 7 UAE emirates always get their own column (as in the vehicle form's city list); any other city
+// is counted under Other Cities
+const UAE_CITIES = ['Abu Dhabi', 'Dubai', 'Sharjah', 'Ajman', 'Umm Al Quwain', 'Ras Al Khaimah', 'Fujairah'];
+const OTHER_CITIES = 'Other Cities';
+// "New customers by day" table: Day of week, Date and Total stay on the left and Won and Others on the right while the
+// columns between them scroll sideways (on wider screens; on phones only the heading row stays). The heading row stays
+// on top and the totals row at the bottom while the days scroll. Fixed widths, so each pinned column knows its offset.
+const STICKY = {
+  day: 'w-[120px] min-w-[120px] md:sticky md:left-0',
+  date: 'w-[130px] min-w-[130px] md:sticky md:left-[120px]',
+  total: 'w-[80px] min-w-[80px] md:sticky md:left-[250px] md:border-r md:border-r-line',
+  won: 'w-[72px] min-w-[72px] md:sticky md:right-[84px]',
+  others: 'w-[84px] min-w-[84px] md:sticky md:right-0',
+};
+// Every heading cell stays on top; a pinned one (left or right) also stays above the scrolling ones
+const TH = 'sticky top-0 z-20 border-b border-b-line bg-surface-muted';
+const TH_PIN = 'md:z-30';
+// Day rows: cells carry the row line and background (so pinned cells cover what scrolls under them)
+const TD = 'border-b border-b-line-soft bg-surface transition group-last:border-b-0 group-hover:bg-surface-muted';
+const TD_PIN = 'md:z-10';
+// Totals row: stays at the bottom
+const TF = 'sticky bottom-0 z-20 border-t-2 border-t-line bg-surface-muted';
+const TF_PIN = 'md:z-30';
+const DIVIDER = 'border-l border-l-line';
 
 // Conversation Reports: new customers in the chosen range (their first chat started then), and of those how many
 // are won and lost now. Chart by day (by week or month for long ranges), then a day-by-day table by lifecycle stage.
@@ -19,54 +46,231 @@ export function ConversationReport() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [page, setPage] = useState(1);
+  const dragScroll = useDragScroll();
+  // The "New customers, won and lost" graph: hidden until opened from the Total New Customers card
+  const [showChart, setShowChart] = useState(false);
+  // "New customers by day" table: columns by lifecycle stage (shown first, every time the page opens) or by country
+  const [view, setView] = useState<TableView>('stage');
+  const [dateSort, setDateSort] = useState<'desc' | 'asc'>('desc');
+  // Country code filter (ISO codes); empty = all countries
+  const [countries, setCountries] = useState<string[]>([]);
 
+  // Ticking several countries quickly starts several loads: only the newest one may update the page
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setLoading(true);
     setError('');
     try {
-      setReport(await fetchConversationReport({ from: dayStartIso(range.from)!, to: dayEndIso(range.to)! }));
+      const next = await fetchConversationReport({ from: dayStartIso(range.from)!, to: dayEndIso(range.to)!, countries });
+      if (seq === loadSeq.current) setReport(next);
     } catch (err) {
-      setError((err as Error).message);
+      if (seq === loadSeq.current) setError((err as Error).message);
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
-  }, [range]);
+  }, [range, countries]);
 
   useEffect(() => {
     load();
     return revalidateOnReturn(load);
   }, [load]);
 
-  useEffect(() => setPage(1), [range]);
+  useEffect(() => setPage(1), [range, countries]);
 
   const colors = report?.colors ?? { new: '#eab308', won: '#16a34a', lost: '#dc2626' };
   const labels = report?.labels ?? { won: 'Won', lost: 'Lost' };
-  const stages = report?.stages ?? [];
   const pct = (n: number) => (report?.totalNew ? Math.round((n / report.totalNew) * 100) : 0);
 
-  // Table: one row per day that had new customers (newest first): how many arrived that day, and how many of them
-  // are on each lifecycle stage now
-  const rows = useMemo(() => {
-    if (!report) return [];
-    const byDay = new Map<string, { day: string; total: number; stages: Record<string, number> }>();
+  // Table: one row per day that had new customers (newest first): how many arrived that day, how many from each
+  // country (by their WhatsApp number), and how many of them are won now / anything else (Others = Total − Won).
+  // Only countries with customers in the range get a column, most customers first.
+  const { rows, countryCols, cityCols, labelCols, agentCols, totalOthers } = useMemo(() => {
+    if (!report) return { rows: [], countryCols: [], cityCols: [], labelCols: [], agentCols: [], totalOthers: 0 };
+    const byDay = new Map<string, { day: string; total: number; won: number; countries: Record<string, number>; stages: Record<string, number>; cities: Record<string, number>; labels: Record<string, number>; agents: Record<string, number> }>();
+    // By label: the chat's labels now ('' = none; a customer with two labels counts under both). By agent: the chat's
+    // assignee now ('' = unassigned).
+    const labelTotals = new Map<string, { key: string; name: string; color: string | null; count: number }>();
+    const agentTotals = new Map<string, { key: string; name: string; count: number }>();
+    // By city: the City contact property (Customer City in the vehicle form); '' = no city set
+    const cityTotals = new Map<string, number>();
+    const cols = new Map<string, { key: string; name: string; flag: string | null; count: number }>();
     for (const c of report.customers) {
       const day = dayKey(c.createdAt);
       let row = byDay.get(day);
-      if (!row) byDay.set(day, (row = { day, total: 0, stages: {} }));
+      if (!row) byDay.set(day, (row = { day, total: 0, won: 0, countries: {}, stages: {}, cities: {}, labels: {}, agents: {} }));
       row.total++;
+      if (c.outcome === 'won') row.won++;
       if (c.stage) row.stages[c.stage] = (row.stages[c.stage] ?? 0) + 1;
+      const country = contactCountry(null, c.waId);
+      const key = country?.name ?? '';
+      let col = cols.get(key);
+      if (!col) cols.set(key, (col = { key, name: country?.name ?? 'Unknown', flag: country?.flag ?? null, count: 0 }));
+      col.count++;
+      row.countries[key] = (row.countries[key] ?? 0) + 1;
+      // One of the 7 emirates (any case), else "Other Cities"; '' = no city set
+      const rawCity = c.city?.trim() ?? '';
+      const city = rawCity ? (UAE_CITIES.find((u) => u.toLowerCase() === rawCity.toLowerCase()) ?? OTHER_CITIES) : '';
+      row.cities[city] = (row.cities[city] ?? 0) + 1;
+      cityTotals.set(city, (cityTotals.get(city) ?? 0) + 1);
+      const customerLabels = c.labels.length ? c.labels : [{ id: '', name: 'No label', color: '' }];
+      for (const l of customerLabels) {
+        row.labels[l.id] = (row.labels[l.id] ?? 0) + 1;
+        const t = labelTotals.get(l.id) ?? { key: l.id, name: l.name, color: l.color || null, count: 0 };
+        t.count++;
+        labelTotals.set(l.id, t);
+      }
+      const agent = c.agentId ?? '';
+      row.agents[agent] = (row.agents[agent] ?? 0) + 1;
+      const at = agentTotals.get(agent) ?? { key: agent, name: c.agentName ?? (agent ? 'Unknown' : 'Unassigned'), count: 0 };
+      at.count++;
+      agentTotals.set(agent, at);
     }
-    return [...byDay.values()].sort((a, b) => (a.day < b.day ? 1 : -1));
+    return {
+      rows: [...byDay.values()].sort((a, b) => (a.day < b.day ? 1 : -1)),
+      // Most customers first; Unknown (a number no country matches) last
+      countryCols: [...cols.values()].sort((a, b) => Number(a.key === '') - Number(b.key === '') || b.count - a.count || a.name.localeCompare(b.name)),
+      // Always the 7 emirates in that order (0 when none), then Other Cities, then "No city" when some have none
+      cityCols: [...UAE_CITIES, OTHER_CITIES, ...(cityTotals.has('') ? [''] : [])].map((key) => ({ key, name: key || 'No city', count: cityTotals.get(key) ?? 0 })),
+      // Labels and agents with customers in these dates, most customers first; "No label" / "Unassigned" last
+      labelCols: [...labelTotals.values()].sort((a, b) => Number(a.key === '') - Number(b.key === '') || b.count - a.count || a.name.localeCompare(b.name)),
+      agentCols: [...agentTotals.values()].sort((a, b) => Number(a.key === '') - Number(b.key === '') || b.count - a.count || a.name.localeCompare(b.name)),
+      totalOthers: report.totalNew - report.totalWon,
+    };
   }, [report]);
-  const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  // The table's columns after Day / Date / Total: by country (then Won and Others), or by lifecycle stage (every
+  // stage in Settings order, each in its colour). Both come from the same data, so switching is instant.
+  type Row = (typeof rows)[number];
+  // sticky: classes that pin the column to the right edge while the middle columns scroll (Won and Others)
+  type Col = { key: string; header: React.ReactNode; csv: string; title?: string; cell: (r: Row) => number; total: number; color?: string; divider?: boolean; sticky?: string };
+  const wonAndOthers: Col[] = [
+    {
+      key: 'won',
+      header: (
+        <>
+          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: colors.won }} />
+          {labels.won}
+        </>
+      ),
+      csv: labels.won,
+      cell: (r: Row) => r.won,
+      total: report?.totalWon ?? 0,
+      color: colors.won,
+      divider: true,
+      sticky: STICKY.won,
+    },
+    { key: 'others', header: 'Others', csv: 'Others', title: 'Every other lifecycle stage (and no stage): Total minus Won', cell: (r: Row) => r.total - r.won, total: totalOthers, sticky: STICKY.others },
+  ];
+  const columns: Col[] =
+    view === 'label'
+      ? [
+          ...labelCols.map((col) => ({
+            key: `label:${col.key}`,
+            header: col.key ? (
+              <>
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: col.color ?? undefined }} />
+                {col.name}
+              </>
+            ) : (
+              <span className="normal-case italic text-faint">No label</span>
+            ),
+            title: col.key ? undefined : "Customers whose chat has no label",
+            csv: col.name,
+            cell: (r: Row) => r.labels[col.key] ?? 0,
+            total: col.count,
+          })),
+          ...wonAndOthers,
+        ]
+      : view === 'agent'
+      ? [
+          ...agentCols.map((col) => ({
+            key: `agent:${col.key}`,
+            header: col.key ? col.name : <span className="normal-case italic text-faint">Unassigned</span>,
+            title: col.key ? `Chats assigned to ${col.name} now` : 'Chats with no assignee now',
+            csv: col.name,
+            cell: (r: Row) => r.agents[col.key] ?? 0,
+            total: col.count,
+          })),
+          ...wonAndOthers,
+        ]
+      : view === 'city'
+      ? [
+          ...cityCols.map((col) => ({
+            key: `city:${col.key}`,
+            header: col.key ? col.name : <span className="normal-case italic text-faint">No city</span>,
+            title:
+              col.key === OTHER_CITIES
+                ? 'Customers whose City is outside the 7 UAE emirates'
+                : col.key
+                  ? undefined
+                  : 'Customers with no City set (Customer City in the vehicle form, or the Contact property panel)',
+            csv: col.name,
+            cell: (r: Row) => r.cities[col.key] ?? 0,
+            total: col.count,
+          })),
+          ...wonAndOthers,
+        ]
+      : view === 'country'
+      ? [
+          ...countryCols.map((col) => ({
+            key: `c:${col.key}`,
+            // The country's flag only; its name on hover (and for screen readers). No flag (unknown country): "Unknown"
+            header: col.flag ? (
+              <span className="text-base leading-none normal-case" role="img" aria-label={col.name}>
+                {col.flag}
+              </span>
+            ) : (
+              col.name
+            ),
+            title: col.name,
+            csv: col.name,
+            cell: (r: Row) => r.countries[col.key] ?? 0,
+            total: col.count,
+          })),
+          ...wonAndOthers,
+        ]
+      : (report?.stages ?? []).map((st) => ({
+          key: `s:${st.value}`,
+          header: (
+            <>
+              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: st.color }} />
+              {st.label}
+            </>
+          ),
+          csv: st.label,
+          cell: (r: Row) => r.stages[st.value] ?? 0,
+          total: st.count,
+          color: st.color,
+        }));
+  const tableCols = 3 + columns.length;
+  const cellPad = (i: number) => (i === columns.length - 1 ? 'pl-3 pr-5' : 'px-3');
+  // Date column: newest first, or oldest first (click the heading)
+  const sortedRows = dateSort === 'desc' ? rows : [...rows].reverse();
+  const totalPages = Math.max(1, Math.ceil(sortedRows.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
-  const pageRows = rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  const pageRows = sortedRows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+
+  // Export CSV: the table as it's shown (this view's columns, every day of the range in the chosen order, all pages)
+  // and its Total row
+  function exportCsv() {
+    if (!report) return;
+    const head = ['Day of week', 'Date', 'Total', ...columns.map((c) => c.csv)];
+    const lines = [head, ...sortedRows.map((r) => [weekdayName(r.day), r.day, r.total, ...columns.map((c) => c.cell(r))]), ['Total', `${rows.length} days`, report.totalNew, ...columns.map((c) => c.total)]];
+    const csv = '\uFEFF' + lines.map((l) => l.map((v) => csvCell(String(v))).join(',')).join('\r\n') + '\r\n'; // BOM: Excel reads UTF-8
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = `conversation-report-${view === 'stage' ? 'by-lifecycle-stage' : view === 'country' ? 'by-country' : `by-${view}`}-${range.from}-to-${range.to}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
 
   return (
     <div className="space-y-6">
       {/* Header: title, date range, refresh */}
       <section className="rounded-2xl border border-line bg-surface p-5 shadow-xs sm:p-6">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
           <div>
             <div className="flex items-center gap-2">
               <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-primary-soft text-primary">
@@ -81,7 +285,9 @@ export function ConversationReport() {
             </div>
             <p className="mt-1 text-xs text-muted">New customers whose first chat started in the selected dates, and how many of them were won or lost.</p>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5">
+          {/* One line on wide screens: country, dates, refresh (the description on the left wraps instead) */}
+          <div className="flex flex-wrap items-center gap-2.5 xl:shrink-0 xl:flex-nowrap">
+            <CountryFilter value={countries} onChange={setCountries} />
             <ReportDateRangePicker
               value={range}
               preset={preset}
@@ -94,16 +300,30 @@ export function ConversationReport() {
               type="button"
               disabled={loading}
               onClick={load}
-              title="Refresh report data"
-              className="flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-xs font-semibold text-body transition hover:bg-surface-strong disabled:opacity-50"
+              title={loading ? 'Updating…' : 'Refresh report data'}
+              aria-label={loading ? 'Updating report data' : 'Refresh report data'}
+              className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg border border-line bg-surface text-body transition hover:bg-surface-strong disabled:opacity-50"
             >
-              <svg className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-primary' : 'text-muted'}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <svg className={`h-4 w-4 ${loading ? 'animate-spin text-primary' : 'text-muted'}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
                 <path d="M3 3v5h5" />
                 <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
                 <path d="M16 21h5v-5" />
               </svg>
-              <span>{loading ? 'Updating…' : 'Refresh'}</span>
+            </button>
+            {/* The day table below, as shown (current view, every day of the range) */}
+            <button
+              type="button"
+              disabled={!report || rows.length === 0}
+              onClick={exportCsv}
+              className="flex h-[34px] shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-semibold text-on-primary shadow-2xs transition hover:bg-primary-hover disabled:opacity-50"
+            >
+              <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span>Export CSV</span>
             </button>
           </div>
         </div>
@@ -125,77 +345,153 @@ export function ConversationReport() {
 
       {/* Totals */}
       <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Tile label="Total New Customers" value={report?.totalNew} color={colors.new} note={`${longDay(range.from)} – ${longDay(range.to)}`} />
+        <Tile
+          label="Total New Customers"
+          value={report?.totalNew}
+          color={colors.new}
+          note={`${longDay(range.from)} – ${longDay(range.to)}`}
+          action={
+            <button
+              type="button"
+              onClick={() => setShowChart((v) => !v)}
+              aria-expanded={showChart}
+              aria-controls="outcome-chart"
+              title={showChart ? 'Hide the graph' : 'Show the graph of new customers, won and lost by day'}
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                showChart ? 'border-primary bg-primary text-on-primary hover:bg-primary-hover' : 'border-line bg-surface text-body hover:bg-surface-strong'
+              }`}
+            >
+              {/* Small line-chart icon */}
+              <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M2 2v12h12" />
+                <path d="M4.5 10.5 7 7.5l2 2 4-5" />
+              </svg>
+              {showChart ? 'Hide graph' : 'Show graph'}
+              <svg viewBox="0 0 16 16" className={`h-3 w-3 transition-transform ${showChart ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m4 6 4 4 4-4" />
+              </svg>
+            </button>
+          }
+        />
         <Tile label={`Total ${labels.won}`} value={report?.totalWon} color={colors.won} note={`${pct(report?.totalWon ?? 0)}% of new customers`} />
         <Tile label={`Total ${labels.lost}`} value={report?.totalLost} color={colors.lost} note={`${pct(report?.totalLost ?? 0)}% of new customers`} />
         <Tile label="Still in progress" value={report?.totalOpen} note="Neither won nor lost yet" />
       </section>
 
-      {/* Chart */}
-      <section className="rounded-2xl border border-line bg-surface p-5 shadow-xs sm:p-6">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <h3 className="text-sm font-bold text-ink">New customers, {labels.won.toLowerCase()} and {labels.lost.toLowerCase()}</h3>
-          <div className="flex flex-wrap items-center gap-4 text-xs text-body">
-            <Legend color={colors.new} label="Total" />
-            <Legend color={colors.won} label={labels.won} />
-            <Legend color={colors.lost} label={labels.lost} />
+      {/* Chart: only when opened with Show graph on the Total New Customers card */}
+      {showChart && (
+        <section id="outcome-chart" className="rounded-2xl border border-line bg-surface p-5 shadow-xs sm:p-6">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-sm font-bold text-ink">New customers, {labels.won.toLowerCase()} and {labels.lost.toLowerCase()}</h3>
+            <div className="flex flex-wrap items-center gap-4 text-xs text-body">
+              <Legend color={colors.new} label="Total" />
+              <Legend color={colors.won} label={labels.won} />
+              <Legend color={colors.lost} label={labels.lost} />
+            </div>
           </div>
-        </div>
-        {report ? (
-          <OutcomeChart report={report} from={range.from} to={range.to} labels={labels} />
-        ) : (
-          <div className="flex h-72 items-center justify-center text-xs text-muted">{error ? 'No data' : 'Loading chart…'}</div>
-        )}
-      </section>
+          {report ? (
+            <OutcomeChart report={report} from={range.from} to={range.to} labels={labels} />
+          ) : (
+            <div className="flex h-72 items-center justify-center text-xs text-muted">{error ? 'No data' : 'Loading chart…'}</div>
+          )}
+        </section>
+      )}
 
-      {/* Day-by-day table: new customers per day and where they are now, by lifecycle stage */}
+      {/* Day-by-day table: new customers per day, by country (with Won and Others) or by lifecycle stage */}
       <section className="overflow-hidden rounded-2xl border border-line bg-surface shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft px-5 py-3.5">
-          <h3 className="text-sm font-bold text-ink">New customers by day</h3>
-          <p className="text-[11px] text-muted">Each stage column counts that day&apos;s new customers who are on that stage now</p>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line-soft px-5 py-3.5">
+          <div className="flex flex-wrap items-center gap-3">
+            <h3 className="text-sm font-bold text-ink">New customers by day</h3>
+            <div role="group" aria-label="Show the table" className="flex rounded-lg border border-line bg-surface-muted p-0.5 text-[11px] font-semibold">
+              {(
+                [
+                  ['stage', 'By lifecycle stage'],
+                  ['country', 'By country'],
+                  ['city', 'By city'],
+                  ['label', 'By label'],
+                  ['agent', 'By agent'],
+                ] as const
+              ).map(([v, label]) => (
+                <button
+                  key={v}
+                  type="button"
+                  aria-pressed={view === v}
+                  onClick={() => setView(v)}
+                  className={`rounded-md px-3 py-1 transition ${view === v ? 'bg-surface text-primary shadow-2xs' : 'text-body-soft hover:text-ink'}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className="text-[11px] text-muted">
+            {view === 'country'
+              ? `Country columns count that day's new customers by their number's country; ${labels.won} and Others are where they are now`
+              : view === 'city'
+                ? `City columns count that day's new customers by their City; ${labels.won} and Others are where they are now`
+                : view === 'label'
+                  ? `Label columns count that day's new customers by their chat's labels now (a customer with two labels counts under both); ${labels.won} and Others are where they are now`
+                  : view === 'agent'
+                    ? `Agent columns count that day's new customers by who their chat is assigned to now; ${labels.won} and Others are where they are now`
+                : "Each stage column counts that day's new customers who are on that stage now"}
+          </p>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+        <div {...dragScroll} className="max-h-[70vh] cursor-grab overflow-auto">
+          {/* Drag with the mouse to scroll the table (sideways and up/down) */}
+          {/* border-separate: borders stay with pinned cells while scrolling (collapsed borders don't) */}
+          <table className="w-full border-separate border-spacing-0 text-left text-xs">
             <thead>
-              <tr className="border-b border-line bg-surface-muted/50 text-[11px] font-semibold uppercase tracking-wider text-muted">
-                <th className="whitespace-nowrap py-3 pl-5 pr-3">Day of week</th>
-                <th className="whitespace-nowrap px-3 py-3">Date</th>
-                <th className="whitespace-nowrap px-3 py-3 text-center">Total</th>
-                {/* One column per lifecycle stage (Settings → Customer lifecycle) */}
-                {stages.map((st, i) => (
-                  <th key={st.value} className={`whitespace-nowrap py-3 text-center ${i === stages.length - 1 ? 'pl-3 pr-5' : 'px-3'}`}>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="h-2 w-2 rounded-full" style={{ backgroundColor: st.color }} />
-                      {st.label}
-                    </span>
+              <tr className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                <th className={`whitespace-nowrap py-3 pl-5 pr-3 ${TH} ${TH_PIN} ${STICKY.day}`}>Day of week</th>
+                <th className={`whitespace-nowrap px-3 py-3 ${TH} ${TH_PIN} ${STICKY.date}`} aria-sort={dateSort === 'desc' ? 'descending' : 'ascending'}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDateSort((d) => (d === 'desc' ? 'asc' : 'desc'));
+                      setPage(1);
+                    }}
+                    title={dateSort === 'desc' ? 'Newest first: click for oldest first' : 'Oldest first: click for newest first'}
+                    className="inline-flex items-center gap-1 uppercase tracking-wider hover:text-ink"
+                  >
+                    Date
+                    <svg className={`h-3 w-3 transition-transform ${dateSort === 'asc' ? 'rotate-180' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M12 5v14M19 12l-7 7-7-7" />
+                    </svg>
+                  </button>
+                </th>
+                <th className={`whitespace-nowrap px-3 py-3 text-center ${TH} ${TH_PIN} ${STICKY.total}`}>Total</th>
+                {/* By country: countries with new customers in these dates, then Won and Others; by stage: every stage */}
+                {columns.map((col, i) => (
+                  <th key={col.key} title={col.title} className={`whitespace-nowrap py-3 text-center ${cellPad(i)} ${TH} ${col.divider ? DIVIDER : ''} ${col.sticky ? `${TH_PIN} ${col.sticky}` : ''}`}>
+                    <span className="inline-flex items-center gap-1.5">{col.header}</span>
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-line-soft">
+            <tbody>
               {!report && !error && (
                 <tr>
-                  <td colSpan={3 + stages.length} className="py-12 text-center text-muted">
+                  <td colSpan={tableCols} className="py-12 text-center text-muted">
                     Loading…
                   </td>
                 </tr>
               )}
               {report && rows.length === 0 && (
                 <tr>
-                  <td colSpan={3 + stages.length} className="py-12 text-center text-muted">
+                  <td colSpan={tableCols} className="py-12 text-center text-muted">
                     <p className="font-semibold text-ink">No new customers</p>
                     <p className="mt-1 text-[11px]">Nobody started a first chat in the selected dates.</p>
                   </td>
                 </tr>
               )}
               {pageRows.map((r) => (
-                <tr key={r.day} className="align-middle transition hover:bg-surface-muted/60">
-                  <td className="whitespace-nowrap py-3 pl-5 pr-3 font-semibold text-ink">{weekdayName(r.day)}</td>
-                  <td className="whitespace-nowrap px-3 py-3 font-medium text-ink">{longDay(r.day)}</td>
-                  <td className="px-3 py-3 text-center text-sm font-bold text-ink tabular-nums">{r.total}</td>
-                  {stages.map((st, i) => (
-                    <td key={st.value} className={`py-3 text-center ${i === stages.length - 1 ? 'pl-3 pr-5' : 'px-3'}`}>
-                      <StageCount n={r.stages[st.value] ?? 0} color={st.color} />
+                <tr key={r.day} className="group align-middle">
+                  <td className={`whitespace-nowrap py-1.5 pl-5 pr-3 font-semibold text-ink ${TD} ${TD_PIN} ${STICKY.day}`}>{weekdayName(r.day)}</td>
+                  <td className={`whitespace-nowrap px-3 py-1.5 font-medium text-ink ${TD} ${TD_PIN} ${STICKY.date}`}>{longDay(r.day)}</td>
+                  <td className={`px-3 py-1.5 text-center text-sm font-bold text-ink tabular-nums ${TD} ${TD_PIN} ${STICKY.total}`}>{r.total}</td>
+                  {columns.map((col, i) => (
+                    <td key={col.key} className={`py-1.5 text-center ${cellPad(i)} ${TD} ${col.divider ? DIVIDER : ''} ${col.sticky ? `${TD_PIN} ${col.sticky}` : ''}`}>
+                      <Count n={col.cell(r)} color={col.color} />
                     </td>
                   ))}
                 </tr>
@@ -204,14 +500,14 @@ export function ConversationReport() {
             {/* Totals for the whole range */}
             {report && rows.length > 0 && (
               <tfoot>
-                <tr className="border-t-2 border-line bg-surface-muted/50">
-                  <td colSpan={2} className="py-3 pl-5 pr-3 text-[11px] font-bold uppercase tracking-wider text-body">
+                <tr>
+                  <td colSpan={2} className={`whitespace-nowrap py-3 pl-5 pr-3 text-[11px] font-bold uppercase tracking-wider text-body ${TF} ${TF_PIN} md:left-0`}>
                     Total ({rows.length} {rows.length === 1 ? 'day' : 'days'})
                   </td>
-                  <td className="px-3 py-3 text-center text-sm font-bold text-ink tabular-nums">{report.totalNew}</td>
-                  {stages.map((st, i) => (
-                    <td key={st.value} className={`py-3 text-center ${i === stages.length - 1 ? 'pl-3 pr-5' : 'px-3'}`}>
-                      <StageCount n={st.count} color={st.color} />
+                  <td className={`px-3 py-3 text-center text-sm font-bold text-ink tabular-nums ${TF} ${TF_PIN} ${STICKY.total}`}>{report.totalNew}</td>
+                  {columns.map((col, i) => (
+                    <td key={col.key} className={`py-3 text-center ${cellPad(i)} ${TF} ${col.divider ? DIVIDER : ''} ${col.sticky ? `${TF_PIN} ${col.sticky}` : ''}`}>
+                      <Count n={col.total} color={col.color} />
                     </td>
                   ))}
                 </tr>
@@ -244,12 +540,63 @@ export function ConversationReport() {
   );
 }
 
-// A stage's count in the table: the number in the stage's colour, or a dash for none
-function StageCount({ n, color }: { n: number; color: string }) {
+// A count in the table: a pill (in the Won stage's colour for Won, neutral otherwise), or a dash for none
+// Drag to scroll: hold the mouse button on the table and move it to scroll the box (drag left to see the columns
+// on the right, like a map). Mouse only: touch and pens already scroll natively. A press that barely moves is still
+// a normal click (the Date heading's sort button keeps working); after a real drag the click is swallowed.
+function useDragScroll() {
+  const drag = useRef<{ x: number; y: number; left: number; top: number; moved: boolean } | null>(null);
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    const el = e.currentTarget;
+    drag.current = { x: e.clientX, y: e.clientY, left: el.scrollLeft, top: el.scrollTop, moved: false };
+  };
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d) return;
+    const dx = e.clientX - d.x;
+    const dy = e.clientY - d.y;
+    if (!d.moved) {
+      if (Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
+      d.moved = true;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      e.currentTarget.style.cursor = 'grabbing';
+      e.currentTarget.style.userSelect = 'none';
+    }
+    e.currentTarget.scrollLeft = d.left - dx;
+    e.currentTarget.scrollTop = d.top - dy;
+  };
+  const end = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d) return;
+    drag.current = null;
+    e.currentTarget.style.cursor = '';
+    e.currentTarget.style.userSelect = '';
+    if (!d.moved) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    // Swallow the click that follows the drag, so letting go over a button doesn't press it
+    const el = e.currentTarget;
+    const swallow = (ev: MouseEvent) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+    };
+    el.addEventListener('click', swallow, { capture: true, once: true });
+    setTimeout(() => el.removeEventListener('click', swallow, { capture: true }), 0);
+  };
+  return { onPointerDown, onPointerMove, onPointerUp: end, onPointerCancel: end };
+}
+
+function Count({ n, color }: { n: number; color?: string }) {
   if (!n) return <span className="text-line-strong">–</span>;
+  if (!color)
+    return (
+      <span className="inline-flex min-w-6 items-center justify-center rounded-full bg-surface-muted px-1.5 py-px text-xs font-bold text-ink tabular-nums ring-1 ring-line ring-inset">
+        {n}
+      </span>
+    );
   return (
     <span
-      className="inline-flex min-w-7 items-center justify-center rounded-full px-2 py-0.5 text-xs font-bold tabular-nums"
+      className="inline-flex min-w-6 items-center justify-center rounded-full px-1.5 py-px text-xs font-bold tabular-nums"
       style={{ color, backgroundColor: `${color}1a`, boxShadow: `inset 0 0 0 1px ${color}55` }}
     >
       {n}
@@ -257,17 +604,20 @@ function StageCount({ n, color }: { n: number; color: string }) {
   );
 }
 
-function Tile({ label, value, color, note }: { label: string; value: number | undefined; color?: string; note: string }) {
+function Tile({ label, value, color, note, action }: { label: string; value: number | undefined; color?: string; note: string; action?: React.ReactNode }) {
   return (
-    <div className="rounded-2xl border border-line bg-surface p-4 shadow-xs">
-      <div className="flex items-center gap-1.5">
-        {color && <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />}
-        <p className="text-[11px] font-medium text-muted">{label}</p>
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface p-4 shadow-xs">
+      <div className="min-w-0">
+        <div className="flex items-center gap-1.5">
+          {color && <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />}
+          <p className="text-[11px] font-medium text-muted">{label}</p>
+        </div>
+        <p className="mt-1 text-2xl font-bold tracking-tight tabular-nums" style={{ color: color ?? 'var(--color-ink)' }}>
+          {value ?? '–'}
+        </p>
+        <p className="mt-0.5 text-[10px] text-faint">{note}</p>
       </div>
-      <p className="mt-1 text-2xl font-bold tracking-tight tabular-nums" style={{ color: color ?? 'var(--color-ink)' }}>
-        {value ?? '–'}
-      </p>
-      <p className="mt-0.5 text-[10px] text-faint">{note}</p>
+      {action && <div className="shrink-0">{action}</div>}
     </div>
   );
 }
@@ -500,4 +850,11 @@ function OutcomeChart({ report, from, to, labels }: { report: Report; from: stri
       )}
     </div>
   );
+}
+
+// A CSV cell: quoted when needed; a leading =, +, -, @ gets a ' so spreadsheets don't run it as a formula
+function csvCell(value: string) {
+  let v = value;
+  if (/^[=+\-@\t\r]/.test(v)) v = `'${v}`;
+  return /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
 }
