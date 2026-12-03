@@ -946,8 +946,9 @@ function Inbox({ meName, channelPhone, defaultCountry }: { meName: string; chann
     if (id) openConversation(id);
   }, [pathname, openConversation, setProfileOpen]);
 
-  // "Assign to Me" on a New Lead. Only works while it's still unassigned (the server makes sure exactly one person
-  // gets it); then it's yours and opens in My Chats. Nobody's role changes.
+  // "Assign to Me" on an unassigned chat. Only works while it's still unassigned (the server makes sure exactly one
+  // person gets it); then it's yours. In the Inbox you stay where you are, with the chat still open (it's in My Chats
+  // too); from New Leads, where it no longer belongs, it opens in My Chats. Nobody's role changes.
   const router = useRouter();
   const [claimError, setClaimError] = useState<{ id: string; message: string } | null>(null);
   const claim = useCallback(
@@ -957,14 +958,20 @@ function Inbox({ meName, channelPhone, defaultCountry }: { meName: string; chann
         const c = await claimConversation(conversationId);
         onAssigned(c.id, c.assignee);
         const known = conversationsRef.current.find((x) => x.id === c.id) ?? lastActiveRef.current;
-        showToast(`claim:${c.id}`, c.id, 'You took this chat. It is now in your My Chats.', known?.contact ? known.contact.name || `+${known.contact.waId}` : '');
-        router.push(`/my-chats?chat=${encodeURIComponent(c.id)}`);
+        const stay = pathname === '/inbox';
+        showToast(
+          `claim:${c.id}`,
+          c.id,
+          stay ? 'You took this chat. It is also in your My Chats.' : 'You took this chat. It is now in your My Chats.',
+          known?.contact ? known.contact.name || `+${known.contact.waId}` : '',
+        );
+        if (!stay) router.push(`/my-chats?chat=${encodeURIComponent(c.id)}`);
       } catch (err) {
         setClaimError({ id: conversationId, message: (err as Error).message });
         loadConversations(); // someone else took it: refresh
       }
     },
-    [onAssigned, router, loadConversations],
+    [onAssigned, router, loadConversations, pathname],
   );
 
   // Unread customer messages in the browser tab title, e.g. "(3) Inbox"
