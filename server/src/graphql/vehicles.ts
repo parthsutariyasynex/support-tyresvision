@@ -20,6 +20,8 @@ export const typeDefs = /* GraphQL */ `
     lastServiceDate: String
     tireSize1: String!
     tireSize2: String
+    "Optional, e.g. Michelin"
+    tireBrand: String
     "Free-text notes about this vehicle"
     remarks: String
     createdAt: DateTime!
@@ -67,6 +69,8 @@ export const typeDefs = /* GraphQL */ `
     lastServiceDate: String
     tireSize1: String!
     tireSize2: String
+    "Optional, e.g. Michelin"
+    tireBrand: String
     remarks: String
   }
 
@@ -80,6 +84,8 @@ export const typeDefs = /* GraphQL */ `
     lastServiceDate: String
     tireSize1: String
     tireSize2: String
+    "Optional, e.g. Michelin"
+    tireBrand: String
     remarks: String
   }
 

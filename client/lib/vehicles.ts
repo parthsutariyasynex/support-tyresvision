@@ -12,19 +12,20 @@ export type Vehicle = {
   lastServiceDate: string | null;
   tireSize1: string;
   tireSize2: string | null;
+  tireBrand: string | null;
   remarks: string | null;
   createdAt: string;
   updatedAt: string;
 };
 // What the form sends. lastServiceDate is no longer on the form: left out, so editing keeps a saved one
-export type VehicleDetails = Pick<Vehicle, 'plateNumber' | 'make' | 'model' | 'year' | 'registrationDate' | 'tireSize1' | 'tireSize2' | 'remarks'>;
+export type VehicleDetails = Pick<Vehicle, 'plateNumber' | 'make' | 'model' | 'year' | 'registrationDate' | 'tireSize1' | 'tireSize2' | 'tireBrand' | 'remarks'>;
 export type VehicleInput = VehicleDetails & { contactId: string };
 export type VehicleCustomer = { id: string; name: string | null; waId: string };
 
 // Window event relayed from the socket's contact:vehicles ({ contactId }): open vehicle lists reload
 export const VEHICLES_EVENT = 'crm:contact-vehicles';
 
-const FIELDS = 'id contactId plateNumber make model year registrationDate lastServiceDate tireSize1 tireSize2 remarks createdAt updatedAt';
+const FIELDS = 'id contactId plateNumber make model year registrationDate lastServiceDate tireSize1 tireSize2 tireBrand remarks createdAt updatedAt';
 
 export async function listVehicles(contactId: string) {
   return (await gql<{ contactVehicles: Vehicle[] }>(`query ContactVehicles($c: ID!) { contactVehicles(contactId: $c) { ${FIELDS} } }`, { c: contactId })).contactVehicles;

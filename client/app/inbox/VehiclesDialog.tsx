@@ -281,6 +281,12 @@ function VehicleCard({ vehicle: v, isEditing, onEdit, onDeleted }: { vehicle: Ve
                 <dd className="text-body">{v.tireSize2}</dd>
               </div>
             )}
+            {v.tireBrand && (
+              <div className="flex gap-1.5">
+                <dt className="shrink-0 text-muted">Tyre brand:</dt>
+                <dd className="text-body">{v.tireBrand}</dd>
+              </div>
+            )}
             {v.registrationDate && (
               <div className="flex gap-1.5">
                 <dt className="shrink-0 text-muted">Registered:</dt>
@@ -327,7 +333,7 @@ function VehicleCard({ vehicle: v, isEditing, onEdit, onDeleted }: { vehicle: Ve
   );
 }
 
-type Form = { city: string; email: string; make: string; model: string; year: string; plateNumber: string; registrationDate: string; tireSize1: string; tireSize2: string; remarks: string };
+type Form = { city: string; email: string; make: string; model: string; year: string; plateNumber: string; registrationDate: string; tireSize1: string; tireSize2: string; tireBrand: string; remarks: string };
 type Field = keyof Form;
 
 function validate(f: Form): Partial<Record<Field, string>> {
@@ -442,6 +448,7 @@ function VehicleForm({
     registrationDate: vehicle?.registrationDate ?? '',
     tireSize1: vehicle?.tireSize1 ?? '',
     tireSize2: vehicle?.tireSize2 ?? '',
+    tireBrand: vehicle?.tireBrand ?? '',
     remarks: vehicle?.remarks ?? '',
   });
   const [submitted, setSubmitted] = useState(false);
@@ -524,6 +531,7 @@ function VehicleForm({
       registrationDate: form.registrationDate || null,
       tireSize1: form.tireSize1.trim(),
       tireSize2: form.tireSize2.trim() || null,
+      tireBrand: form.tireBrand.trim() || null,
       remarks: form.remarks.trim() || null,
     };
     try {
@@ -559,8 +567,8 @@ function VehicleForm({
 
   return (
     <form id="vehicle-form" onSubmit={submit} noValidate autoComplete="off">
-      {/* Row 1: customer city, email · Row 2: tyre sizes · Row 3: make, model, year · Row 4: plate number, registration
-          date — same rows on every screen size */}
+      {/* Row 1: customer city, email · Row 2: tyre size 1, tyre size 2, tyre brand · Row 3: make, model, year · Row 4:
+          plate number, registration date — same rows on every screen size */}
       {/* gap-y-5: room for a field's one-line error under it */}
       <div className="grid grid-cols-6 gap-x-3 gap-y-5 sm:gap-x-4">
         <div className="col-span-3">
@@ -587,7 +595,7 @@ function VehicleForm({
           />
         </div>
         {field('email', 'Customer Email', false, 'col-span-3', { type: 'email', inputMode: 'email', maxLength: 191, placeholder: 'e.g. name@example.com' })}
-        <div className="col-span-3">
+        <div className="col-span-2">
           <AddableSelect
             id="vehicle-tireSize1"
             label="Tyre Size 1"
@@ -599,9 +607,10 @@ function VehicleForm({
             placeholder="Select tyre size"
           />
         </div>
-        <div className="col-span-3">
+        <div className="col-span-2">
           <AddableSelect id="vehicle-tireSize2" label="Tyre Size 2" {...tyreSizeProps} value={form.tireSize2} onChange={(v) => set('tireSize2', v)} placeholder="Rear, if different" />
         </div>
+        {field('tireBrand', 'Tyre Brand', false, 'col-span-2', { maxLength: 60, placeholder: 'e.g. Michelin' })}
         <div className="col-span-2">
           <AddableSelect
             id="vehicle-make"

@@ -57,6 +57,7 @@ const detailsSchema = z.object({
   lastServiceDate: day('last purchase / service date'),
   tireSize1: z.string({ error: 'Enter tyre size 1' }).trim().min(1, 'Enter tyre size 1').max(30, 'Keep tyre size 1 to 30 characters or fewer'),
   tireSize2: text(30, 'tyre size 2'),
+  tireBrand: text(60, 'tyre brand'),
   // No length limit on the form; only what the TEXT column holds (65,535 bytes: an emoji or Arabic letter takes 2-4)
   remarks: z
     .string()
@@ -96,6 +97,7 @@ function shape(v: Vehicle) {
     lastServiceDate: fromDay(v.lastServiceDate),
     tireSize1: v.tireSize1,
     tireSize2: v.tireSize2,
+    tireBrand: v.tireBrand,
     remarks: v.remarks,
     createdAt: v.createdAt,
     updatedAt: v.updatedAt,
@@ -162,6 +164,7 @@ export async function addVehicle(auth: AuthPayload, rawInput: unknown) {
       lastServiceDate: toDay(data.lastServiceDate),
       tireSize1: data.tireSize1,
       tireSize2: data.tireSize2,
+      tireBrand: data.tireBrand,
       remarks: data.remarks,
       createdBy: auth.userId,
       updatedBy: auth.userId,

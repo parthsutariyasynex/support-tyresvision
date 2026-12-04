@@ -779,6 +779,8 @@ model Vehicle {
   lastServiceDate  DateTime? @db.Date
   tireSize1        String    @db.VarChar(30)
   tireSize2        String?   @db.VarChar(30)
+  // Tyre brand on the vehicle (optional, free text, e.g. Michelin)
+  tireBrand        String?   @db.VarChar(60)
   // Free-text notes about this vehicle (team only)
   remarks          String?   @db.Text
   createdAt        DateTime  @default(now())
